@@ -202,3 +202,21 @@ docker run -it --name viewcomfy-container -p 3000:3000 viewcomfy
 ViewComfy is a Next.js app - [Next.js Documentation](https://nextjs.org/docs)
 
 Feel free to contribute with feedback, suggestions, issues or pull requests.
+
+## Workflow status checks
+
+The authenticated playground restores the server's running jobs once per
+session and tracks IDs from confirmed HTTP 201 submissions. Socket events
+deliver results immediately. A single batched GET checks active IDs every
+15 seconds as a fallback, with up to 240 checks per ID per mounted session.
+Status checks never submit or cancel a job.
+
+- A successful batch retires completed, failed, cancelled and omitted IDs.
+- 401, 403, 404, legacy lookup 409 and other permanent errors stop the
+  affected checks. Check your session and job history before submitting again.
+- Network failures, timeouts, 408, 429 and 500/502/503/504 receive at most
+  three retries with jittered exponential backoff. Retry-After can extend
+  the wait. Cleanup aborts in-flight reads and pending retries.
+
+Run `node --test tests/workflow-polling.test.mjs` with Node 24 for the
+polling tests.

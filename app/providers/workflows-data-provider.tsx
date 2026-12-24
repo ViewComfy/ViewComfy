@@ -1,8 +1,11 @@
 "use client";
 
-import React, { createContext, useContext, useEffect, useState } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
+import { useAuth } from "@clerk/nextjs";
+import { toast } from "sonner";
 import { IWorkflowHistoryModel, IWorkflowResult } from "@/app/interfaces/workflow-history";
-import { useRunningWorkflow, useWorkflowByPromptIds } from "@/hooks/use-data";
+import { SettingsService } from "@/app/services/settings-service";
+import { createWorkflowPoller, isTerminal, readStatus } from "@/lib/workflow-polling";
 
 interface WorkflowDataContextType {
     runningWorkflows: IWorkflowHistoryModel[];
@@ -31,77 +34,68 @@ export const useWorkflowData = () => {
 };
 
 export const WorkflowDataProvider = ({ children }: { children: React.ReactNode }) => {
-    const [promptIds, setPromptIds] = useState<string[]>([]);
-    const [runningWorkflowsState, setRunningWorkflows] = useState<IWorkflowHistoryModel[]>([]);
+    const { getToken, isSignedIn } = useAuth();
+    const [runningWorkflows, setRunningWorkflows] = useState<IWorkflowHistoryModel[]>([]);
     const [workflowsCompleted, setWorkflowsCompleted] = useState<IWorkflowResult[]>([]);
     const [cancellingWorkflows, setCancellingWorkflowsState] = useState<string[]>([]);
-    const {
-        runningWorkflows
-    } = useRunningWorkflow();
-
-    const { workflows } = useWorkflowByPromptIds({ promptIds });
-
+    const poller = useRef<ReturnType<typeof createWorkflowPoller> | null>(null);
+    const finished = useRef(new Set<string>());
+    const token = useRef(getToken);
 
     useEffect(() => {
-        if (runningWorkflows.length > 0) {
-            setRunningWorkflows(runningWorkflows);
-        }
-    }, [runningWorkflows]);
+        token.current = getToken;
+    }, [getToken]);
+
+    const publishResults = useCallback((rows: IWorkflowResult[]) => {
+        const fresh = rows.filter(row => !finished.current.has(row.promptId));
+        if (!fresh.length) return;
+        fresh.forEach(row => finished.current.add(row.promptId));
+        setWorkflowsCompleted(fresh);
+    }, []);
 
     useEffect(() => {
-        const completed = workflows.filter(w => w.completed);
-        const newIds = completed.map((w) => w.promptId).sort();
-        const changed = newIds.length !== workflowsCompleted.length ||
-            newIds.some((promptId, i) => promptId !== workflowsCompleted[i].promptId);
-        if (changed) {
-            setWorkflowsCompleted(completed);
-        }
-    }, [workflows, workflowsCompleted])
-
-    useEffect(() => {
-        if (runningWorkflowsState.length === 0) {
-            if (promptIds.length !== 0) {
-                setPromptIds([]);
+        if (!isSignedIn) return;
+        const base = new SettingsService().getApiUrl() + "/workflow/infer/";
+        const auth = () => token.current({ template: "long_token" });
+        const controller = new AbortController();
+        const tracker = createWorkflowPoller((ids, signal) => {
+            const query = new URLSearchParams();
+            ids.forEach(id => query.append("prompt_ids", id));
+            return readStatus(base + "?" + query, auth, signal);
+        }, ({ running, completed, unavailable, error }) => {
+            setRunningWorkflows(running);
+            setCancellingWorkflowsState(current =>
+                current.filter(id => running.some(job => job.promptId === id)));
+            publishResults(completed);
+            if (error || unavailable) {
+                toast.error("Some status checks stopped. Check your history before submitting again.");
             }
-            return;
-        }
+        });
+        poller.current = tracker;
 
-        const newIds = runningWorkflowsState.map((w) => w.promptId).sort();
-        const changed =
-            newIds.length !== promptIds.length ||
-            newIds.some((id, i) => id !== promptIds[i]);
+        // A socket result can arrive while the initial snapshot is in flight.
+        void readStatus(base + "running", auth, controller.signal)
+            .then(rows => tracker.track(rows.filter(row => !finished.current.has(row.promptId))))
+            .catch(() => {
+                if (!controller.signal.aborted) toast.error("Could not load active jobs. Check your history.");
+            });
 
-        if (changed) {
-            setPromptIds(newIds);
-        }
-    }, [runningWorkflowsState, promptIds]);
+        return () => {
+            controller.abort();
+            tracker.dispose();
+            poller.current = null;
+        };
+    }, [isSignedIn, publishResults]);
 
-    useEffect(() => {
+    const addRunningWorkflow = (workflow: IWorkflowHistoryModel) => {
+        if (!finished.current.has(workflow.promptId)) poller.current?.track([workflow]);
+    };
 
-        const stillRunning: IWorkflowHistoryModel[] = [];
-        for (const running of runningWorkflowsState) {
-            const isPresent = workflowsCompleted.some(w => w.promptId === running.promptId && w.completed);
-            if (!isPresent) {
-                stillRunning.push({ ...running });
-            }
-        }
-        const sameLength = stillRunning.length === runningWorkflowsState.length;
-        const sameOrder = sameLength && stillRunning.every((w, i) => w.promptId === runningWorkflowsState[i]?.promptId);
-        if (!sameOrder) {
-            setRunningWorkflows(stillRunning);
-            setPromptIds(stillRunning.map(w => w.promptId));
-        }
-    }, [workflowsCompleted, runningWorkflowsState]);
-
-    const addRunningWorkflow = (w: IWorkflowHistoryModel) => {
-        setRunningWorkflows((prevState) => ([{ ...w }, ...prevState]));
-    }
-
-    const addCompletedWorkflow = (w: IWorkflowResult) => {
-        if (runningWorkflows.every(r => r.promptId !== w.promptId)) {
-            setWorkflowsCompleted((prevState) => ([...prevState, { ...w }]));
-        }
-    }
+    const addCompletedWorkflow = (result: IWorkflowResult) => {
+        if (!isTerminal(result)) return;
+        poller.current?.remove(result.promptId);
+        publishResults([result]);
+    };
 
     const setCancellingWorkflow = (promptId: string) => {
         setCancellingWorkflowsState(prev => [...prev, promptId]);
@@ -112,13 +106,13 @@ export const WorkflowDataProvider = ({ children }: { children: React.ReactNode }
     };
 
     const removeRunningWorkflow = (promptId: string) => {
-        setRunningWorkflows(prev => prev.filter(w => w.promptId !== promptId));
+        poller.current?.remove(promptId);
         removeCancellingWorkflow(promptId);
     };
 
     return (
         <WorkflowDataContext.Provider value={{
-            runningWorkflows: runningWorkflowsState,
+            runningWorkflows,
             cancellingWorkflows,
             workflowsCompleted,
             addRunningWorkflow,

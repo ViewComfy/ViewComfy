@@ -142,54 +142,6 @@ export function useWorkflowHistory(params: {
     };
 }
 
-export function useRunningWorkflow() {
-    const fetchWithToken = useFetchWithToken();
-    const { data, error, isLoading } = useSWRImmutable(
-        "workflow/infer/running",
-        fetchWithToken
-    );
-
-    let result: IWorkflowHistoryModel[] = [];
-
-    if (data && !error) {
-        result = data as IWorkflowHistoryModel[];
-    }
-
-    return {
-        runningWorkflows: result,
-        isLoading,
-        isError: error,
-    };
-}
-
-export function useWorkflowByPromptIds(params: {
-    promptIds: string[];
-}) {
-    const fetchWithToken = useFetchWithToken();
-    const { promptIds } = params;
-
-    const urlParams = promptIds.length > 0
-        ? `?${promptIds.map(id => `prompt_ids=${encodeURIComponent(id)}`).join('&')}`
-        : '';
-
-    const { data, error, isLoading } = useSWR(
-        params.promptIds.length > 0 ? `workflow/infer/${urlParams}` : null,
-        fetchWithToken,
-    );
-
-    let result: IWorkflowHistoryModel[] = [];
-
-    if (data && !error) {
-        result = data as IWorkflowHistoryModel[];
-    }
-
-    return {
-        workflows: result,
-        isLoading,
-        isError: error,
-    };
-}
-
 export function useViewComfyApps({
     teamId
 }: { teamId: number | undefined; }) {
