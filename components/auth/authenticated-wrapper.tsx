@@ -10,7 +10,7 @@ import { useSearchParams } from "next/navigation";
 import { parseAppIdParam } from "@/app/interfaces/unified-app";
 
 export default function AuthenticatedWrapper({ children }: { children: React.ReactNode }) {
-    const { isLoaded } = useAuth();
+    const { isLoaded, userId } = useAuth();
     const { setCurrentTeam, currentTeam, setWorkflows } = useBoundStore();
     const { user } = useUser();
     const searchParams = useSearchParams();
@@ -46,7 +46,7 @@ export default function AuthenticatedWrapper({ children }: { children: React.Rea
     }
 
     return (
-        <WorkflowDataProvider>
+        <WorkflowDataProvider key={userId}>
             <ApiAppExecutionProvider>
                 <SocketProvider>
                     {children}

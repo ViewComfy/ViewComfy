@@ -175,13 +175,15 @@ const inferApiComfy = async (params: IPlaygroundParams & {
             workflow: IWorkflowHistoryModel,
         }
     };
-    if (result && result.data) {
-        return {
-            "promptId": result.data.prompt_id,
-            "message": result.data.message,
-            "workflow": result.data.workflow
-        };
+    if (response.status !== 201 || !result?.data?.prompt_id ||
+        result.data.workflow?.promptId !== result.data.prompt_id) {
+        throw new Error("Submission was not confirmed. Check your history before submitting again.");
     }
+    return {
+        promptId: result.data.prompt_id,
+        message: result.data.message,
+        workflow: result.data.workflow,
+    };
 };
 
 const subscribeToRunningWorkflows = async (params: {
